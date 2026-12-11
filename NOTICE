@@ -1,0 +1,7 @@
+Copyright (c) CoretiSec. All rights reserved.
+
+The Helm charts in this repository are published so that CoretiSec customers can
+install CoretiSec software in their own clusters. You may use, copy and modify
+the charts for that purpose. No licence is granted to the CoretiSec software the
+charts install, or to the CoretiSec names and logos, beyond your agreement with
+CoretiSec.

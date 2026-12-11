@@ -1,0 +1,27 @@
+CoretiShield agent DaemonSet "{{ include "cshield.fullname" . }}" installed in namespace {{ .Release.Namespace }}.
+
+One agent pod runs per matching node; each node enrolls itself once and keeps its identity in
+{{ .Values.agent.state.hostPath }} on the node.
+{{- if .Values.enrollment.clusterToken }}
+Enrollment: ONE cluster token (key enrollment-token of Secret "{{ .Values.enrollment.existingSecret }}")
+for every node; agents appear as "{{ .Values.cluster.name }}/<node name>" under Agents, grouped by cluster.
+{{- else }}
+Enrollment: per-node single-use tokens (keys enrollment-token-<node name> of Secret
+"{{ .Values.enrollment.existingSecret }}"; label = node name). Prefer enrollment.clusterToken=true.
+{{- end }}
+
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }} -o wide
+  kubectl -n {{ .Release.Namespace }} logs ds/{{ include "cshield.fullname" . }} --tail=50
+  kubectl -n {{ .Release.Namespace }} exec ds/{{ include "cshield.fullname" . }} -- cshield-agent status
+  kubectl -n {{ .Release.Namespace }} exec ds/{{ include "cshield.fullname" . }} -- cshield-agent assess
+
+Security: pods run {{ if .Values.security.privileged }}privileged{{ else }}with SYS_PTRACE + DAC_READ_SEARCH only{{ end }}, hostPID={{ .Values.hostPID }}, hostNetwork={{ include "cshield.hostNetwork" . }}; host mounts are read-only.
+Self-update is disabled: upgrade by bumping image.tag / the chart version (helm upgrade).
+Enforcement: {{ if .Values.enforcement.enabled }}ENABLED on these nodes (hostNetwork + NET_ADMIN; still requires the tenant switch and human approval){{ else }}off{{ end }}. Remediation: not supported in DaemonSet mode.
+{{- if .Values.enrollment.clusterToken }}
+If a pod logs "enrollment failed", read the reason above it (token revoked/expired, node limit,
+licence limit, node name not allowed by the token's pattern, node identity still active).
+{{- else }}
+If a node shows "no enrollment token was found", add key enrollment-token-<node name> to the Secret
+and delete that node's pod.
+{{- end }}

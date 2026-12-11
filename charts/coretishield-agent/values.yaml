@@ -1,0 +1,340 @@
+# CoretiShield agent DaemonSet. See the README and https://docs.coretisec.com.
+
+image:
+  # The agent image. It is private: CoretiSec gives you a pull credential during
+  # onboarding (see imagePullSecrets below), or mirror the image to your own
+  # registry and set this to it.
+  repository: ghcr.io/coretisec/coretishield/agent
+  # Defaults to .Chart.AppVersion. Upgrading the agent = bumping this (or the chart).
+  tag: ""
+  # Optional "sha256:..." digest; when set it is used instead of the tag.
+  digest: ""
+  pullPolicy: IfNotPresent
+# Pull secrets for the image: names of existing kubernetes.io/dockerconfigjson
+# Secrets in the release namespace, for example:
+#   kubectl -n coretishield-agent create secret docker-registry cshield-agent-pull \
+#     --docker-server=ghcr.io --docker-username='<user>' --docker-password="$PULL_TOKEN"
+#   imagePullSecrets: [{name: cshield-agent-pull}]
+imagePullSecrets: []
+
+# Regional cell URL the agents enroll with and report to (the enrollment token
+# response shows the right one). Required.
+server: "https://app.coretisec.com"
+
+# Asset metadata reported for every node of this release.
+environment: unknown      # production|staging|development|test|qa|dr|shared|unknown
+criticality: medium       # low|medium|high|critical
+internetExposed: false
+
+enrollment:
+  # Name of an EXISTING Secret in the release namespace (never put values here).
+  # Keys:
+  #   access-client-id, access-client-secret   Cloudflare Access service token
+  #   enrollment-token                         clusterToken=true: the ONE cluster
+  #                                            token every node enrolls with
+  # Per-node mode (clusterToken=false, backward compatible):
+  #   enrollment-token-<node name>             one single-use cse_ token per node
+  #   enrollment-token                         fallback; enrolls exactly one node
+  # Tokens are only needed until a node has enrolled; its identity then lives in
+  # the node's state dir (agent.state.hostPath).
+  existingSecret: ""
+  # Cluster token mode: create a
+  # "Kubernetes cluster" token in Portal -> Agents -> Enroll and store it under
+  # key enrollment-token. Every node, including nodes an autoscaler adds later,
+  # enrolls with it as "<cluster.name>/<node name>". Requires cluster.name.
+  clusterToken: false
+
+cluster:
+  # Cluster name; must equal the cluster token's cluster name (the portal shows
+  # it in the install command). Required with enrollment.clusterToken=true.
+  name: ""
+
+agent:
+  state:
+    # Per-node persistent state: agent identity/token, pseudonym key, encrypted
+    # evidence, spool, packs. Keep it across pod restarts and chart upgrades;
+    # deleting it means the node must re-enroll as a new agent.
+    hostPath: /var/lib/coretishield-agent
+  # Local evidence store budget on each node.
+  evidenceQuotaMB: 256
+  evidenceRetentionDays: 0   # 0 = agent default
+  identity:
+    # Report the node's hostname (read from <host>/etc/hostname) for asset identification.
+    reportHostname: true
+  # Extra JSON merged into the agent config overlay (advanced; e.g. tuning).
+  # It cannot change server, agent_id or state_dir.
+  extraConfig: {}
+  extraEnv: []
+
+# Host enforcement (blocking source IPs via nftables after a human-approved
+# platform directive). OFF by default. Enabling it gives the pod hostNetwork and
+# CAP_NET_ADMIN so it can program the NODE's netfilter tables (input + forward
+# hooks, i.e. it also affects traffic to pods on that node). Both this opt-in
+# and the tenant switch in the portal are required. Read
+# (https://docs.coretisec.com) before enabling.
+enforcement:
+  enabled: false
+  adapters: [nftables]
+  # CIDRs that must never be blocked (admins, monitoring, load balancers, node/pod CIDRs).
+  allowlist: []
+  allowPrivate: false
+  maxBlocks: 1000
+  maxTTLSeconds: 86400          # host cap for timed blocks (max 2592000 = 30 days)
+  # Host lock for blocks without expiry (the tenant must also allow them).
+  allowPermanent: false
+  # Tenant-wide blocks: read the customer fleet key from key "fleet-key" of
+  # enrollment.existingSecret (32 random bytes, base64; SAME value on every
+  # host of the tenant; the platform never sees it). See the documentation.
+  fleetKey: false
+
+# Configuration remediation is NOT supported in DaemonSet mode: container
+# filesystems are rebuilt from the image, the host root is mounted read-only
+# and there is no systemd to reload. Fix the image/ConfigMap instead. Setting
+# this to true makes the chart fail on purpose.
+remediation:
+  enabled: false
+
+security:
+  # privileged: true is the simple, robust default (reads every container's
+  # /proc/<pid>/root regardless of AppArmor/SELinux). Set false for the
+  # least-privilege mode: drop ALL capabilities and add only SYS_PTRACE
+  # (read other processes' /proc entries) and DAC_READ_SEARCH (read root-owned
+  # files), plus NET_ADMIN when enforcement is enabled. Host mounts stay
+  # read-only in both modes.
+  privileged: true
+  # Extra capabilities in least-privilege mode.
+  extraCapabilities: []
+  # AppArmor profile in least-privilege mode (Unconfined is usually required
+  # for cross-container /proc/<pid>/root reads on AppArmor hosts).
+  appArmorProfile: Unconfined
+  # seccomp profile in least-privilege mode.
+  seccompProfile: RuntimeDefault
+  # SELinux type in least-privilege mode (SELinux-enforcing nodes such as RHEL,
+  # Rocky, Oracle Linux): container_t cannot read the read-only host mounts or
+  # use the hostPath state directory. "spc_t" lifts the SELinux confinement only
+  # (capabilities stay limited as above); needs a PSS-privileged namespace.
+  # Empty = runtime default.
+  seLinuxType: ""
+
+# Host filesystem mounts (all read-only).
+hostMounts:
+  # Host "/" at /host. recursiveReadOnly needs Kubernetes >= 1.30 and a runtime
+  # that supports it; "IfPossible" falls back to a plain read-only bind mount.
+  root:
+    enabled: true
+    recursiveReadOnly: IfPossible
+  # Explicit read-only mounts on top of /host (proc for process visibility,
+  # var/log for /var/log/pods and /var/log/containers CRI logs).
+  proc: true
+  varLog: true
+  # Additional read-only host paths mounted at /host<path>, e.g. a non-default
+  # container log or runtime directory:
+  #   - /var/lib/docker/containers
+  #   - /run/containerd
+  extra: []
+
+# hostPID is required: the agent discovers services and their containers from
+# the node's process table.
+hostPID: true
+# hostNetwork is only needed for enforcement (forced on when enabled). Without
+# it, outbound-connection telemetry sees the pod's own network namespace.
+hostNetwork: false
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+# Without posture.enabled the agent never calls the Kubernetes API: no token is
+# mounted and no RBAC is created.
+
+# Kubernetes posture (https://docs.coretisec.com). READ-ONLY: a
+# ClusterRole with get/list/watch on workloads, services, ingresses, network
+# policies, namespaces, nodes, service accounts and RBAC objects — never
+# secrets, configmaps or pod logs — plus a namespaced Role to create/update one
+# coordination.k8s.io Lease that elects the single pod that assesses the
+# cluster. A short-lived projected service-account token is mounted only when
+# this is enabled. Findings leave the cluster pseudonymized (no names/images/IPs).
+posture:
+  enabled: true
+  # Minutes between assessments by the elected pod (min 5); also runs on start.
+  intervalMinutes: 30
+  # Image registry allowlist (host or host/path prefixes, e.g.
+  # registry.example.com, 123456789012.dkr.ecr.eu-west-1.amazonaws.com,
+  # docker.io/library). Empty = the unapproved-registry check is off.
+  approvedRegistries: []
+  # Namespaces that must have a default-deny ingress NetworkPolicy. "*" = all
+  # non-system namespaces that run workloads. Label a namespace
+  # coretishield.io/default-deny=required|exempt to override per namespace.
+  # [] = no namespace is required by default (labels only).
+  defaultDenyNamespaces: ["*"]
+  # lease (default; falls back to node order when Leases are forbidden) | node_order
+  election: lease
+  leaseName: coretishield-posture
+  # Also read gateway.networking.k8s.io Gateways (harmless when the CRDs are absent).
+  gatewayAPI: true
+  # Lifetime of the projected API token (kubelet rotates it before expiry).
+  tokenExpirationSeconds: 3600
+
+# Traffic layers: DISCOVERY ONLY.
+# The agent finds what serves the traffic (ingress controllers, gateways,
+# Cilium, plain nginx) and reports per layer whether it sees the real client
+# address, so the portal can say where a block would reach an attacker. It is
+# READ-ONLY: GET requests only, nothing in the cluster is created or changed,
+# and the agent cannot block on these layers in this version.
+# Needs posture.enabled (the API token and the read-only ClusterRole).
+trafficLayers:
+  # ON by default: adds get/list on IngressClass and GatewayClass objects (a
+  # controller name each) and GET /apis (the list of installed API groups) to
+  # the posture ClusterRole. Workloads and Services are already readable.
+  enabled: true
+  # Minutes between runs (min 5); also runs at start.
+  intervalMinutes: 30
+  # OFF by default (it reads a ConfigMap): `get` on the ONE ingress-nginx
+  # controller ConfigMap, to read use-forwarded-headers / use-proxy-protocol.
+  # Set both, e.g. namespace: ingress-nginx, name: ingress-nginx-controller.
+  # Without it the layer reports "unknown: the agent may not read the
+  # controller ConfigMap".
+  ingressNginx:
+    configMap:
+      namespace: ""
+      name: ""
+  # OFF by default: get/list on Envoy Gateway ClientTrafficPolicy objects
+  # (client IP detection / PROXY protocol settings).
+  envoyGateway:
+    clientTrafficPolicies: false
+
+# Container image scanning. ON by
+# default: the agent image ships the pinned, checksum-verified Trivy binary,
+# which lists the packages inside the read-only root filesystem of each
+# running container (volumes/secrets/configmaps skipped). Only package names,
+# versions and the distro leave the cluster; nothing is pulled from
+# registries, no registry credentials are used, Trivy runs offline without its
+# vulnerability database. One scan per image digest per tenant (claimed via
+# the platform), one Trivy process at a time at nice 19 / ionice idle. The
+# tenant can also switch it off in the portal (Settings -> Image scanning).
+# Remote agent actions: users with the
+# agent.actions.read / agent.actions.operate permissions can ask a node's
+# agent, from the portal, to run one action of a closed, typed catalog (fetch
+# a local evidence record, status, diagnostics, update check, AI Defense deep
+# check; operational: run assessment / inventory / indicator refresh now).
+# The agent validates every action against its own compiled-in allow-list; the
+# only interactive action, the remote shell, is separate and OFF (remoteShell). In the DaemonSet, update.now reports "managed by the
+# image" (upgrade the chart instead).
+remoteActions:
+  enabled: true           # read actions, including evidence fetch
+  operate: true           # operational actions
+  disabledActions: []     # e.g. ["evidence.get"] to keep evidence strictly local on these nodes
+
+# Optional interactive remote shell. OFF by
+# default. The node side of a two-key switch: a shell opens only when this is
+# true AND the tenant enabled it (Settings > Remote actions), for a user with
+# the agent.shell permission after a fresh MFA step-up. Every session is
+# recorded (sealed) on the platform and audited. The agent dials out to the
+# platform relay (no inbound port) and enters host PID 1's mount / uts / ipc /
+# net / pid namespaces with nsenter, then runs `runuser -l <runAs>`; it needs
+# security.privileged=true and hostPID=true (the chart fails otherwise). When
+# the run-as user is missing on a node, the agent creates it there (useradd
+# -m -s /bin/bash, password locked). Root sessions additionally need
+# allowRoot=true and the requester choosing root. See
+# (https://docs.coretisec.com) before enabling.
+remoteShell:
+  enabled: false
+  allowRoot: false
+  runAs: cshield-shell
+
+imageScanning:
+  enabled: true
+  timeoutSeconds: 600     # per image; exceeded -> scan_state timeout
+  maxImageMiB: 2048       # root filesystem size cap; larger -> too_large (reported as a gap)
+  memoryMiB: 512          # GOMEMLIMIT of the Trivy process
+  rescanHours: 24         # re-scan cached digests daily; new digests are picked up within ~15 min
+  maxPerCycle: 5          # scans per 15-minute cycle per node
+  # Pod memory limit while scanning is enabled (Trivy runs in the pod's cgroup).
+  podMemoryLimit: 768Mi
+
+# Agent-local ingest of security sensors the customer already runs.
+# OFF by default. Only useful on nodes where the sensor writes its output to
+# the node filesystem (e.g. a Wazuh manager installed on the node or running
+# with a hostPath volume); a manager inside a pod with a PVC is not reachable.
+# Raw sensor records stay on the node; only pseudonymized findings from the
+# signed ext-* packs leave. The file is read through the existing read-only
+# host root mount (/host); with hostMounts.root.enabled=false the chart
+# mounts the file's directory read-only instead. No new privileges.
+# Pin the pods to the manager node(s) with nodeSelector/affinity if needed.
+extSensors:
+  wazuh:
+    enabled: false
+    # Wazuh manager JSON alert log on the node (jsonout_output yes, the default).
+    alertsPath: /var/ossec/logs/alerts/alerts.json
+  falco:
+    enabled: false
+    # Falco JSON alerts written to a node file (json_output: true,
+    # file_output.enabled: true, file_output.filename: this path, through a
+    # hostPath volume when Falco runs as a DaemonSet). Pack ext-falco.
+    alertsPath: /var/log/falco/events.json
+  tetragon:
+    enabled: false
+    # Tetragon JSON export file on the node (Tetragon Helm default
+    # export.filenames / hostPath /var/run/cilium/tetragon). Pack ext-tetragon.
+    exportPath: /var/run/cilium/tetragon/tetragon.log
+  osquery:
+    enabled: false
+    # osqueryd filesystem-logger results log on the node. Pack ext-osquery.
+    resultsPath: /var/log/osquery/osqueryd.results.log
+  crowdsec:
+    enabled: false
+    # CrowdSec Local API on the node's loopback. The agent only GETs
+    # /v1/decisions/stream (local origins) and never writes to CrowdSec.
+    # Loopback is the pod's own unless hostNetwork is true: set hostNetwork
+    # yourself if you want this (the chart does not turn it on for you).
+    lapiURL: http://127.0.0.1:8080
+    # Node file holding a bouncer key you create (cscli bouncers add
+    # coretishield -o raw); read through /host, never logged or sent.
+    keyFile: /etc/coretishield/crowdsec-bouncer.key
+
+# Container-aware runtime telemetry. containerScope is OFF by
+# default; turn it on for a canary node pool first. When on, every process
+# started inside a container (not only discovered web services), the pod
+# network namespaces and kernel module loads are watched by polling /proc
+# (rate-limited, observe only; no eBPF, no new capabilities: SYS_PTRACE is
+# already granted to read /proc/<pid>/ns/net). Container findings are
+# attributed to their Kubernetes workload via the read-only posture client
+# (pods on this node; needs posture.enabled for the RBAC). The privilege
+# producer (setuid/sudo/capability/ptrace transitions of service processes)
+# and observed inbound (bucketed count of distinct public peers per
+# listening port; peer addresses never leave the node) are on by default.
+runtime:
+  containerScope: false
+  privilege: true
+  inboundObservations: true
+  inboundWindowMinutes: 60
+
+resources:
+  # Measured on lab nodes: ~16-61 MiB RSS, 0.5-4% of one CPU.
+  requests:
+    cpu: 20m
+    memory: 64Mi
+  limits:
+    cpu: 250m
+    memory: 256Mi
+
+# e.g. system-node-critical so the agent is not evicted before workloads.
+priorityClassName: ""
+
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 1
+
+# Also run on control-plane nodes that carry the standard NoSchedule taints.
+tolerateControlPlane: false
+tolerations: []
+nodeSelector:
+  kubernetes.io/os: linux
+affinity: {}
+
+podAnnotations: {}
+podLabels: {}
+terminationGracePeriodSeconds: 30
+nameOverride: ""
+fullnameOverride: ""

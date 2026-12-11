@@ -1,0 +1,294 @@
+{{- if .Values.remediation.enabled }}
+{{- fail "remediation.enabled=true is not supported by the DaemonSet: container filesystems are rebuilt from the image and the host root is mounted read-only. Fix the image/ConfigMap instead (see (https://docs.coretisec.com)." }}
+{{- end }}
+{{- $secret := required "enrollment.existingSecret is required: create a Secret with access-client-id, access-client-secret and enrollment-token (cluster token) or enrollment-token-<node> keys first (see README.md)" .Values.enrollment.existingSecret }}
+{{- $server := required "server is required (the regional cell URL)" .Values.server }}
+{{- $clusterToken := eq (toString (.Values.enrollment.clusterToken | default false)) "true" }}
+{{- $clusterName := "" }}
+{{- if $clusterToken }}
+{{- $clusterName = required "cluster.name is required with enrollment.clusterToken=true (the cluster token's cluster name)" ((.Values.cluster | default dict).name) }}
+{{- if not (regexMatch "^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$" $clusterName) }}
+{{- fail "cluster.name: letters, digits, . _ - (max 63)" }}
+{{- end }}
+{{- end }}
+{{- $hostNetwork := eq (include "cshield.hostNetwork" .) "true" }}
+{{- $rs := .Values.remoteShell | default dict }}
+{{- if eq (toString $rs.enabled) "true" }}
+{{- if not (and .Values.security.privileged .Values.hostPID) }}
+{{- fail "remoteShell.enabled=true needs security.privileged=true and hostPID=true: the shell enters host PID 1's namespaces with nsenter." }}
+{{- end }}
+{{- if not (regexMatch "^[a-z_][a-z0-9_-]{0,31}$" (default "cshield-shell" $rs.runAs)) }}
+{{- fail "remoteShell.runAs must be a POSIX user name (lower case, max 32)" }}
+{{- end }}
+{{- if eq (default "cshield-shell" $rs.runAs) "root" }}
+{{- fail "remoteShell.runAs must be an unprivileged user; use remoteShell.allowRoot for root sessions" }}
+{{- end }}
+{{- end }}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "cshield.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cshield.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "cshield.selectorLabels" . | nindent 6 }}
+  {{- with .Values.updateStrategy }}
+  updateStrategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  template:
+    metadata:
+      labels:
+        {{- include "cshield.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: node-agent
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        # Roll the pods when the agent configuration changes.
+        checksum/config: {{ include "cshield.overlay" . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "cshield.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      hostPID: {{ .Values.hostPID }}
+      hostNetwork: {{ $hostNetwork }}
+      {{- if $hostNetwork }}
+      dnsPolicy: ClusterFirstWithHostNet
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if or .Values.tolerateControlPlane .Values.tolerations }}
+      tolerations:
+        {{- if .Values.tolerateControlPlane }}
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+        - key: node-role.kubernetes.io/master
+          operator: Exists
+          effect: NoSchedule
+        {{- end }}
+        {{- with .Values.tolerations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- end }}
+      containers:
+        - name: agent
+          image: {{ include "cshield.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: CSHIELD_AGENT_LABEL
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: CSHIELD_SERVER
+              value: {{ $server | quote }}
+            - name: CSHIELD_ENVIRONMENT
+              value: {{ .Values.environment | quote }}
+            - name: CSHIELD_CRITICALITY
+              value: {{ .Values.criticality | quote }}
+            - name: CSHIELD_AGENT_STATE_DIR
+              value: /var/lib/coretishield-agent
+            - name: CSHIELD_AGENT_CONFIG
+              value: /var/lib/coretishield-agent/agent.json
+            - name: CSHIELD_AGENT_CONFIG_OVERLAY
+              value: /etc/coretishield/overlay/agent-overlay.json
+            - name: CSHIELD_ENROLL_DIR
+              value: /etc/coretishield/enroll
+            {{- if $clusterToken }}
+            # One cluster token for every node.
+            - name: CSHIELD_CLUSTER_TOKEN
+              value: "true"
+            - name: CSHIELD_CLUSTER_NAME
+              value: {{ $clusterName | quote }}
+            {{- end }}
+            {{- if .Values.posture.enabled }}
+            - name: CSHIELD_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: CSHIELD_POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            {{- end }}
+            {{- with .Values.agent.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            readOnlyRootFilesystem: true
+            {{- if .Values.security.privileged }}
+            privileged: true
+            {{- else }}
+            privileged: false
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+              add:
+                - SYS_PTRACE
+                - DAC_READ_SEARCH
+                {{- if .Values.enforcement.enabled }}
+                - NET_ADMIN
+                {{- end }}
+                {{- range .Values.security.extraCapabilities }}
+                - {{ . }}
+                {{- end }}
+            {{- with .Values.security.appArmorProfile }}
+            appArmorProfile:
+              type: {{ . }}
+            {{- end }}
+            {{- with .Values.security.seccompProfile }}
+            seccompProfile:
+              type: {{ . }}
+            {{- end }}
+            {{- with .Values.security.seLinuxType }}
+            seLinuxOptions:
+              type: {{ . }}
+            {{- end }}
+            {{- end }}
+          {{- $res := deepCopy (.Values.resources | default dict) }}
+          {{- $is := .Values.imageScanning | default dict }}
+          {{- if and $is.enabled $is.podMemoryLimit }}
+          {{- /* Trivy runs inside the pod's cgroup: raise the memory limit. */}}
+          {{- $lim := deepCopy ($res.limits | default dict) }}
+          {{- $_ := set $lim "memory" $is.podMemoryLimit }}
+          {{- $_ := set $res "limits" $lim }}
+          {{- end }}
+          {{- with $res }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/coretishield-agent
+            - name: tmp
+              mountPath: /tmp
+            - name: overlay
+              mountPath: /etc/coretishield/overlay
+              readOnly: true
+            - name: enroll
+              mountPath: /etc/coretishield/enroll
+              readOnly: true
+            {{- if .Values.posture.enabled }}
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            {{- end }}
+            {{- if .Values.hostMounts.root.enabled }}
+            - name: host-root
+              mountPath: /host
+              readOnly: true
+              {{- with .Values.hostMounts.root.recursiveReadOnly }}
+              recursiveReadOnly: {{ . }}
+              {{- end }}
+            {{- end }}
+            {{- if .Values.hostMounts.proc }}
+            - name: host-proc
+              mountPath: /host/proc
+              readOnly: true
+            {{- end }}
+            {{- if .Values.hostMounts.varLog }}
+            - name: host-var-log
+              mountPath: /host/var/log
+              readOnly: true
+            {{- end }}
+            {{- range $i, $p := .Values.hostMounts.extra }}
+            - name: host-extra-{{ $i }}
+              mountPath: {{ printf "/host%s" $p }}
+              readOnly: true
+            {{- end }}
+            {{- if not .Values.hostMounts.root.enabled }}
+            {{- range $i, $d := (include "cshield.extSensorDirs" . | fromJsonArray) }}
+            - name: ext-sensor-{{ $i }}
+              mountPath: {{ printf "/host%s" $d }}
+              readOnly: true
+            {{- end }}
+            {{- end }}
+      volumes:
+        - name: state
+          hostPath:
+            path: {{ .Values.agent.state.hostPath }}
+            type: DirectoryOrCreate
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: overlay
+          configMap:
+            name: {{ include "cshield.fullname" . }}
+        - name: enroll
+          secret:
+            secretName: {{ $secret }}
+            defaultMode: 0400
+        {{- if .Values.posture.enabled }}
+        # Explicit short-lived API token for read-only posture (automount stays off).
+        - name: kube-api-access
+          projected:
+            defaultMode: 0400
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: {{ int .Values.posture.tokenExpirationSeconds }}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
+        {{- end }}
+        {{- if .Values.hostMounts.root.enabled }}
+        - name: host-root
+          hostPath:
+            path: /
+            type: Directory
+        {{- end }}
+        {{- if .Values.hostMounts.proc }}
+        - name: host-proc
+          hostPath:
+            path: /proc
+            type: Directory
+        {{- end }}
+        {{- if .Values.hostMounts.varLog }}
+        - name: host-var-log
+          hostPath:
+            path: /var/log
+            type: Directory
+        {{- end }}
+        {{- range $i, $p := .Values.hostMounts.extra }}
+        - name: host-extra-{{ $i }}
+          hostPath:
+            path: {{ $p }}
+        {{- end }}
+        {{- if not .Values.hostMounts.root.enabled }}
+        {{- range $i, $d := (include "cshield.extSensorDirs" . | fromJsonArray) }}
+        - name: ext-sensor-{{ $i }}
+          hostPath:
+            path: {{ $d }}
+            type: Directory
+        {{- end }}
+        {{- end }}

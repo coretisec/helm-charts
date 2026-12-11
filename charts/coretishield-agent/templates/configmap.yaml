@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "cshield.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cshield.labels" . | nindent 4 }}
+data:
+  # Merged over each node's enrolled agent.json at every start. Contains no secrets.
+  agent-overlay.json: |
+    {{- include "cshield.overlay" . | nindent 4 }}

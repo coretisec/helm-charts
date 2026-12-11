@@ -1,0 +1,28 @@
+apiVersion: v1
+entries:
+  coretishield-agent:
+  - apiVersion: v2
+    appVersion: 0.23.1
+    created: "2026-12-11T09:37:09.807225+01:00"
+    description: CoretiShield customer-side agent as a DaemonSet - one pod per node
+      reads the node's processes, container workloads and pod/container logs through
+      read-only host mounts (no systemd install on the nodes). Defensive, read-only
+      observation; only sanitized findings leave the node.
+    digest: ab3b1f31cb5ddb1279b62eb1f04e42a55417da84265af37237cc86ec050b9646
+    home: https://coretisec.com
+    keywords:
+    - security
+    - agent
+    - daemonset
+    - coretishield
+    kubeVersion: '>=1.25.0-0'
+    maintainers:
+    - name: CoretiSec
+    name: coretishield-agent
+    sources:
+    - https://github.com/coretisec/helm-charts
+    type: application
+    urls:
+    - https://coretisec.github.io/helm-charts/coretishield-agent-0.8.1.tgz
+    version: 0.8.1
+generated: "2026-12-11T09:37:09.806216+01:00"

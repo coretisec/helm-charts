@@ -1,0 +1,97 @@
+{{- if .Values.posture.enabled }}
+{{- /*
+Read-only Kubernetes posture RBAC (https://docs.coretisec.com).
+NEVER add secrets, configmaps, pods/log, pods/exec or any write verb here.
+*/}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "cshield.fullname" . }}-posture
+  labels:
+    {{- include "cshield.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, namespaces, nodes, serviceaccounts]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, daemonsets, statefulsets, replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [get, list, watch]
+  {{- if .Values.posture.gatewayAPI }}
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gateways]
+    verbs: [get, list, watch]
+  {{- end }}
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings, clusterroles, clusterrolebindings]
+    verbs: [get, list, watch]
+  - nonResourceURLs: [/version]
+    verbs: [get]
+  {{- if (.Values.trafficLayers | default dict).enabled }}
+  # Traffic-layer discovery: which ingress
+  # controllers / gateways are installed. Class objects hold a controller
+  # name and parameters reference only - nothing sensitive. get/list only.
+  - apiGroups: [networking.k8s.io]
+    resources: [ingressclasses]
+    verbs: [get, list]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gatewayclasses]
+    verbs: [get, list]
+  - nonResourceURLs: [/apis]
+    verbs: [get]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "cshield.fullname" . }}-posture
+  labels:
+    {{- include "cshield.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "cshield.fullname" . }}-posture
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "cshield.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# Leader election: one Lease in the release namespace (create cannot be
+# restricted by name; get/update are limited to the configured Lease).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "cshield.fullname" . }}-posture-lease
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cshield.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [{{ .Values.posture.leaseName | quote }}]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "cshield.fullname" . }}-posture-lease
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cshield.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "cshield.fullname" . }}-posture-lease
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "cshield.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

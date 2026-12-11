@@ -1,0 +1,74 @@
+{{- /*
+Traffic-layer discovery: OPTIONAL extra READ rules,
+both OFF by default. They let the agent say whether a controller sees the
+real client address; without them that field is "unknown" with the reason
+"the agent may not read ...". READ-ONLY: get / list only. NEVER add a write
+verb, watch, secrets or an unnamed configmaps rule here.
+*/}}
+{{- $tl := .Values.trafficLayers | default dict }}
+{{- $cm := ($tl.ingressNginx | default dict).configMap | default dict }}
+{{- if and .Values.posture.enabled $tl.enabled $cm.name }}
+{{- if not $cm.namespace }}
+{{- fail "trafficLayers.ingressNginx.configMap.namespace is required when .name is set" }}
+{{- end }}
+# `get` on ONE ConfigMap: the ingress-nginx controller ConfigMap (the agent
+# decodes only use-forwarded-headers and use-proxy-protocol).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "cshield.fullname" . }}-traffic-ingress-nginx
+  namespace: {{ $cm.namespace }}
+  labels:
+    {{- include "cshield.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ $cm.name | quote }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "cshield.fullname" . }}-traffic-ingress-nginx
+  namespace: {{ $cm.namespace }}
+  labels:
+    {{- include "cshield.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "cshield.fullname" . }}-traffic-ingress-nginx
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "cshield.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if and .Values.posture.enabled $tl.enabled ($tl.envoyGateway | default dict).clientTrafficPolicies }}
+---
+# Envoy Gateway ClientTrafficPolicy objects (client IP detection / PROXY
+# protocol settings). A list cannot be limited by name.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "cshield.fullname" . }}-traffic-envoy-gateway
+  labels:
+    {{- include "cshield.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [gateway.envoyproxy.io]
+    resources: [clienttrafficpolicies]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "cshield.fullname" . }}-traffic-envoy-gateway
+  labels:
+    {{- include "cshield.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "cshield.fullname" . }}-traffic-envoy-gateway
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "cshield.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

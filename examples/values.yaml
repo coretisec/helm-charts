@@ -1,0 +1,11 @@
+# Minimal values for the coretishield-agent chart.
+#   helm install coretishield-agent coretisec/coretishield-agent -n coretishield-agent -f values.yaml
+cluster:
+  name: my-cluster            # the cluster name shown in the portal with the enrollment token
+environment: production       # production | staging | development | test | qa | dr | shared
+criticality: high             # low | medium | high | critical
+enrollment:
+  existingSecret: cshield-agent-enroll   # keys: enrollment-token, access-client-id, access-client-secret
+  clusterToken: true
+imagePullSecrets:
+  - name: cshield-agent-pull
