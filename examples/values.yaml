@@ -7,5 +7,3 @@ criticality: high             # low | medium | high | critical
 enrollment:
   existingSecret: cshield-agent-enroll   # keys: enrollment-token, access-client-id, access-client-secret
   clusterToken: true
-imagePullSecrets:
-  - name: cshield-agent-pull

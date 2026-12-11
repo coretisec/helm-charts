@@ -11,8 +11,7 @@ helm repo add coretisec https://coretisec.github.io/helm-charts
 helm install coretishield-agent coretisec/coretishield-agent -n coretishield-agent \
   --set cluster.name=<cluster name> \
   --set enrollment.existingSecret=cshield-agent-enroll \
-  --set enrollment.clusterToken=true \
-  --set 'imagePullSecrets[0].name=cshield-agent-pull'
+  --set enrollment.clusterToken=true
 ```
 
 ## Main values
@@ -25,8 +24,8 @@ helm install coretishield-agent coretisec/coretishield-agent -n coretishield-age
 | `criticality` | `medium` | `low`, `medium`, `high` or `critical` |
 | `enrollment.existingSecret` | `""` | Secret with `enrollment-token`, `access-client-id`, `access-client-secret` |
 | `enrollment.clusterToken` | `false` | `true`: one token for every node (recommended) |
-| `image.repository` / `image.tag` | agent image / chart `appVersion` | Change only when you mirror the image |
-| `imagePullSecrets` | `[]` | Pull secret for the agent image |
+| `image.repository` / `image.tag` | `ghcr.io/coretisec/coretishield-agent` (public) / chart `appVersion` | Change only when you mirror the image |
+| `imagePullSecrets` | `[]` | Only for a private mirror of the image |
 | `enforcement.enabled` | `false` | Allow source blocking on the nodes (also needs the portal switch and approval) |
 | `resources`, `tolerations`, `nodeSelector` | see `values.yaml` | Scheduling and limits |
 

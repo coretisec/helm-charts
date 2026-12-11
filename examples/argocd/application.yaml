@@ -1,7 +1,7 @@
 # Argo CD Application for the CoretiShield agent.
 #
-# Create the namespace label and the two Secrets first (see the repository README):
-# they hold the enrollment token and credentials and do not belong in Git.
+# Create the namespace label and the Secret first (see the repository README):
+# it holds the enrollment token and credentials and does not belong in Git.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -12,7 +12,7 @@ spec:
   source:
     repoURL: https://coretisec.github.io/helm-charts
     chart: coretishield-agent
-    targetRevision: 0.8.1          # pin the chart version; raise it to upgrade the agent
+    targetRevision: 0.8.2          # pin the chart version; raise it to upgrade the agent
     helm:
       releaseName: coretishield-agent
       valuesObject:
@@ -23,8 +23,6 @@ spec:
         enrollment:
           existingSecret: cshield-agent-enroll
           clusterToken: true
-        imagePullSecrets:
-          - name: cshield-agent-pull
   destination:
     server: https://kubernetes.default.svc
     namespace: coretishield-agent

@@ -1,20 +1,17 @@
 # CoretiShield agent DaemonSet. See the README and https://docs.coretisec.com.
 
 image:
-  # The agent image. It is private: CoretiSec gives you a pull credential during
-  # onboarding (see imagePullSecrets below), or mirror the image to your own
-  # registry and set this to it.
-  repository: ghcr.io/coretisec/coretishield/agent
+  # The agent image (public). Set this only when you mirror the image to your
+  # own registry.
+  repository: ghcr.io/coretisec/coretishield-agent
   # Defaults to .Chart.AppVersion. Upgrading the agent = bumping this (or the chart).
   tag: ""
   # Optional "sha256:..." digest; when set it is used instead of the tag.
   digest: ""
   pullPolicy: IfNotPresent
-# Pull secrets for the image: names of existing kubernetes.io/dockerconfigjson
-# Secrets in the release namespace, for example:
-#   kubectl -n coretishield-agent create secret docker-registry cshield-agent-pull \
-#     --docker-server=ghcr.io --docker-username='<user>' --docker-password="$PULL_TOKEN"
-#   imagePullSecrets: [{name: cshield-agent-pull}]
+# Pull secrets, only needed when image.repository points at a private mirror:
+# names of existing kubernetes.io/dockerconfigjson Secrets in the release
+# namespace, e.g. imagePullSecrets: [{name: my-registry-pull}]
 imagePullSecrets: []
 
 # Regional cell URL the agents enroll with and report to (the enrollment token

@@ -35,12 +35,6 @@ variable "access_client_secret" {
   sensitive   = true
 }
 
-variable "image_pull_dockerconfigjson" {
-  description = "Docker config JSON with the pull credential for the agent image"
-  type        = string
-  sensitive   = true
-}
-
 resource "kubernetes_namespace" "agent" {
   metadata {
     name = "coretishield-agent"
@@ -62,29 +56,17 @@ resource "kubernetes_secret" "enroll" {
   }
 }
 
-resource "kubernetes_secret" "pull" {
-  metadata {
-    name      = "cshield-agent-pull"
-    namespace = kubernetes_namespace.agent.metadata[0].name
-  }
-  type = "kubernetes.io/dockerconfigjson"
-  data = {
-    ".dockerconfigjson" = var.image_pull_dockerconfigjson
-  }
-}
-
 resource "helm_release" "agent" {
   name       = "coretishield-agent"
   namespace  = kubernetes_namespace.agent.metadata[0].name
   repository = "https://coretisec.github.io/helm-charts"
   chart      = "coretishield-agent"
-  version    = "0.8.1" # pin the chart version; raise it to upgrade the agent
+  version    = "0.8.2" # pin the chart version; raise it to upgrade the agent
 
   values = [yamlencode({
-    cluster          = { name = var.cluster_name }
-    environment      = "production"
-    criticality      = "high"
-    enrollment       = { existingSecret = kubernetes_secret.enroll.metadata[0].name, clusterToken = true }
-    imagePullSecrets = [{ name = kubernetes_secret.pull.metadata[0].name }]
+    cluster     = { name = var.cluster_name }
+    environment = "production"
+    criticality = "high"
+    enrollment  = { existingSecret = kubernetes_secret.enroll.metadata[0].name, clusterToken = true }
   })]
 }

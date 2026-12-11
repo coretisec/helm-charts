@@ -7,7 +7,7 @@ description: >-
   read-only observation; only sanitized findings leave the node.
 type: application
 # Chart version (bump on any template/values change).
-version: 0.8.1
+version: 0.8.2
 # Agent version: the default image tag.
 appVersion: "0.23.1"
 kubeVersion: ">=1.25.0-0"
